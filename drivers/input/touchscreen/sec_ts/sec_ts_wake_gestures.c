@@ -26,6 +26,7 @@
 int dt2w_switch;
 int dt2w_switch_temp;
 bool dt2w_switch_changed;
+int lpm_gesture = 0x02;
 static bool exec_count = true;
 static unsigned long pwrtrigger_time[2] = {0, 0};
 static unsigned long long tap_time_pre = 0;
@@ -65,6 +66,12 @@ static void wake_pwrtrigger(void) {
     return;
 }
 
+
+/* Hardware DT2W: gesture event from IC in low power mode */
+void sec_ts_hw_dt2w_trigger(void)
+{
+	wake_pwrtrigger();
+}
 
 /* Doubletap2wake */
 static void doubletap2wake_reset(void) {
@@ -139,7 +146,7 @@ static ssize_t doubletap2wake_dump(struct device *dev,
 	struct sec_ts_data *ts = input_get_drvdata(sec_ts_dev);
 
 	sscanf(buf, "%d ", &dt2w_switch_temp);
-	if (dt2w_switch_temp < 0 || dt2w_switch_temp > 1)
+	if (dt2w_switch_temp < 0 || dt2w_switch_temp > 2)
 		dt2w_switch_temp = 0;
 
 	if (ts->screen_off)
@@ -152,6 +159,26 @@ static ssize_t doubletap2wake_dump(struct device *dev,
 
 static DEVICE_ATTR(doubletap2wake, (S_IWUSR|S_IRUGO),
 	doubletap2wake_show, doubletap2wake_dump);
+
+static ssize_t lpm_gesture_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sprintf(buf, "0x%02x\n", lpm_gesture);
+}
+
+static ssize_t lpm_gesture_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val) || val > 0xff)
+		return -EINVAL;
+	lpm_gesture = val;
+	return count;
+}
+
+static DEVICE_ATTR(lpm_gesture, (S_IWUSR|S_IRUGO),
+	lpm_gesture_show, lpm_gesture_store);
 
 /*
  * INIT / EXIT stuff below here
@@ -177,6 +204,11 @@ int sec_ts_wake_gestures_init(struct sec_ts_data *ts)
 	rc = sysfs_create_file(android_touch_kobj, &dev_attr_doubletap2wake.attr);
 	if (rc) {
 		pr_warn("%s: sysfs_create_file failed for doubletap2wake\n", __func__);
+	}
+
+	rc = sysfs_create_file(android_touch_kobj, &dev_attr_lpm_gesture.attr);
+	if (rc) {
+		pr_warn("%s: sysfs_create_file failed for lpm_gesture\n", __func__);
 	}
 
 	return 0;

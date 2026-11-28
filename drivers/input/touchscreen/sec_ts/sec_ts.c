@@ -829,7 +829,10 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 					case SEC_TS_COORDINATE_ACTION_PRESS:
 #ifdef CONFIG_SEC_TS_WAKE_GESTURES
 						if (ts->screen_off) {
-							if (dt2w_switch)
+							if (ts->lpm_on)
+								input_info(true, &ts->client->dev,
+									"%s: hw_lpm: coord press in lpm\n", __func__);
+							else if (dt2w_switch == 1)
 								sec_ts_detect_doubletap2wake(ts->coord[t_id].x, ts->coord[t_id].y);
 							goto out;
 						}
@@ -889,6 +892,16 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 				input_err(true, &ts->client->dev, "%s: tid(%d) is out of range\n", __func__, t_id);
 			}
 			break;
+#ifdef CONFIG_SEC_TS_WAKE_GESTURES
+		case SEC_TS_GESTURE_EVENT:
+			input_info(true, &ts->client->dev,
+					"%s: hw_lpm: gesture event %02x %02x %02x %02x %02x %02x %02x %02x\n",
+					__func__, event_buff[0], event_buff[1], event_buff[2], event_buff[3],
+					event_buff[4], event_buff[5], event_buff[6], event_buff[7]);
+			if (ts->lpm_on)
+				sec_ts_hw_dt2w_trigger();
+			break;
+#endif
 		default:
 			input_err(true, &ts->client->dev, "%s: unknown event %x %x %x %x %x %x\n", __func__,
 					event_buff[0], event_buff[1], event_buff[2],
@@ -1661,6 +1674,54 @@ out:
 	return ret;
 }
 
+#ifdef CONFIG_SEC_TS_WAKE_GESTURES
+/*
+ * Put the IC into its own low power mode and let its firmware detect the
+ * double tap. If the IC does not report the new power mode back, undo it
+ * and return an error so the caller falls back to software DT2W.
+ */
+static int sec_ts_hw_lpm(struct sec_ts_data *ts, bool enter)
+{
+	u8 mode = enter ? 1 : TO_TOUCH_MODE;
+	u8 gesture = lpm_gesture;
+	u8 rd = 0xff;
+	int ret;
+
+	if (enter) {
+		ret = ts->sec_ts_i2c_write(ts, SEC_TS_CMD_WAKEUP_GESTURE_MODE, &gesture, 1);
+		if (ret < 0)
+			input_err(true, &ts->client->dev, "%s: hw_lpm: gesture write failed\n", __func__);
+	}
+
+	ret = ts->sec_ts_i2c_write(ts, SEC_TS_CMD_SET_POWER_MODE, &mode, 1);
+	sec_ts_delay(50);
+	if (ts->sec_ts_i2c_read(ts, SEC_TS_CMD_SET_POWER_MODE, &rd, 1) < 0)
+		rd = 0xff;
+
+	input_info(true, &ts->client->dev, "%s: hw_lpm: %s gesture=0x%02x write=%d read=%d ret=%d\n",
+			__func__, enter ? "ENTER" : "EXIT", gesture, mode, rd, ret);
+
+	ts->sec_ts_i2c_write(ts, SEC_TS_CMD_CLEAR_EVENT_STACK, NULL, 0);
+	sec_ts_locked_release_all_finger(ts);
+
+	if (enter && rd != mode) {
+		mode = TO_TOUCH_MODE;
+		ts->sec_ts_i2c_write(ts, SEC_TS_CMD_SET_POWER_MODE, &mode, 1);
+		sec_ts_delay(50);
+		input_err(true, &ts->client->dev, "%s: hw_lpm: not supported, using software dt2w\n", __func__);
+		return -EIO;
+	}
+
+	if (enter)
+		enable_irq_wake(ts->client->irq);
+	else
+		disable_irq_wake(ts->client->irq);
+
+	ts->lpm_on = enter;
+	return 0;
+}
+#endif
+
 void sec_ts_suspend(struct input_dev *dev)
 {
 #ifdef USE_OPEN_CLOSE
@@ -1672,6 +1733,9 @@ void sec_ts_suspend(struct input_dev *dev)
 		dt2w_switch = dt2w_switch_temp;
 		dt2w_switch_changed = false;
 	}
+
+	if (dt2w_switch == 2 && sec_ts_hw_lpm(ts, true) == 0)
+		goto out;
 
 	if (dt2w_switch) {
 		enable_irq_wake(ts->client->irq);
@@ -1704,6 +1768,11 @@ void sec_ts_resume(struct input_dev *dev)
 	int retval;
 
 #ifdef CONFIG_SEC_TS_WAKE_GESTURES
+	if (ts->lpm_on) {
+		sec_ts_hw_lpm(ts, false);
+		goto out;
+	}
+
 	if (dt2w_switch) {
 		disable_irq_wake(ts->client->irq);
 		sec_ts_locked_release_all_finger(ts);

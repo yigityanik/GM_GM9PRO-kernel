@@ -107,6 +107,8 @@
 #define SEC_TS_CMD_CHG_SYSMODE		0xD7
 
 #define SEC_TS_CMD_SET_POWER_MODE	0xE4
+#define SEC_TS_CMD_WAKEUP_GESTURE_MODE	0x39
+#define SEC_TS_GESTURE_EVENT		2
 
 #define SEC_TS_READ_CALIBRATION_REPORT		0xF1
 
@@ -295,6 +297,7 @@ struct sec_ts_data {
 	short *pFrame;
 
 	bool screen_off;
+	bool lpm_on;
 
 	int nv;
 	int cal_count;
@@ -387,6 +390,8 @@ void sec_ts_detect_doubletap2wake(int x, int y);
 extern int dt2w_switch;
 extern int dt2w_switch_temp;
 extern bool dt2w_switch_changed;
+extern int lpm_gesture;
+void sec_ts_hw_dt2w_trigger(void);
 #endif
 
 /*
