@@ -26,7 +26,7 @@
 int dt2w_switch;
 int dt2w_switch_temp;
 bool dt2w_switch_changed;
-int lpm_gesture = 0x02;
+int lpm_gesture = 0x01;
 static bool exec_count = true;
 static unsigned long pwrtrigger_time[2] = {0, 0};
 static unsigned long long tap_time_pre = 0;
@@ -70,7 +70,10 @@ static void wake_pwrtrigger(void) {
 /* Hardware DT2W: gesture event from IC in low power mode */
 void sec_ts_hw_dt2w_trigger(void)
 {
-	wake_pwrtrigger();
+	input_event(sec_ts_dev, EV_KEY, KEY_WAKEUP, 1);
+	input_event(sec_ts_dev, EV_SYN, 0, 0);
+	input_event(sec_ts_dev, EV_KEY, KEY_WAKEUP, 0);
+	input_event(sec_ts_dev, EV_SYN, 0, 0);
 }
 
 /* Doubletap2wake */
@@ -195,6 +198,7 @@ int sec_ts_wake_gestures_init(struct sec_ts_data *ts)
 	sec_ts_dev = ts->input_dev;
 
 	input_set_capability(sec_ts_dev, EV_KEY, KEY_POWER);
+	input_set_capability(sec_ts_dev, EV_KEY, KEY_WAKEUP);
 
 	android_touch_kobj = kobject_create_and_add("android_touch", NULL) ;
 	if (android_touch_kobj == NULL) {

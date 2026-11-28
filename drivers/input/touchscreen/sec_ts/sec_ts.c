@@ -1677,14 +1677,13 @@ out:
 #ifdef CONFIG_SEC_TS_WAKE_GESTURES
 /*
  * Put the IC into its own low power mode and let its firmware detect the
- * double tap. If the IC does not report the new power mode back, undo it
- * and return an error so the caller falls back to software DT2W.
+ * double tap. Same sequence as the stock GM9PRO kernel:
+ * 0x39 <- gesture, 0xE4 <- 1, wait 50 ms, release fingers, irq wake.
  */
 static int sec_ts_hw_lpm(struct sec_ts_data *ts, bool enter)
 {
 	u8 mode = enter ? 1 : TO_TOUCH_MODE;
 	u8 gesture = lpm_gesture;
-	u8 rd = 0xff;
 	int ret;
 
 	if (enter) {
@@ -1694,23 +1693,13 @@ static int sec_ts_hw_lpm(struct sec_ts_data *ts, bool enter)
 	}
 
 	ret = ts->sec_ts_i2c_write(ts, SEC_TS_CMD_SET_POWER_MODE, &mode, 1);
+	if (ret < 0)
+		input_err(true, &ts->client->dev, "%s: hw_lpm: power mode write failed\n", __func__);
 	sec_ts_delay(50);
-	if (ts->sec_ts_i2c_read(ts, SEC_TS_CMD_SET_POWER_MODE, &rd, 1) < 0)
-		rd = 0xff;
-
-	input_info(true, &ts->client->dev, "%s: hw_lpm: %s gesture=0x%02x write=%d read=%d ret=%d\n",
-			__func__, enter ? "ENTER" : "EXIT", gesture, mode, rd, ret);
-
-	ts->sec_ts_i2c_write(ts, SEC_TS_CMD_CLEAR_EVENT_STACK, NULL, 0);
 	sec_ts_locked_release_all_finger(ts);
 
-	if (enter && rd != mode) {
-		mode = TO_TOUCH_MODE;
-		ts->sec_ts_i2c_write(ts, SEC_TS_CMD_SET_POWER_MODE, &mode, 1);
-		sec_ts_delay(50);
-		input_err(true, &ts->client->dev, "%s: hw_lpm: not supported, using software dt2w\n", __func__);
-		return -EIO;
-	}
+	input_info(true, &ts->client->dev, "%s: hw_lpm: %s gesture=0x%02x ret=%d\n",
+			__func__, enter ? "ENTER" : "EXIT", gesture, ret);
 
 	if (enter)
 		enable_irq_wake(ts->client->irq);
@@ -1727,6 +1716,9 @@ void sec_ts_suspend(struct input_dev *dev)
 #ifdef USE_OPEN_CLOSE
 	struct sec_ts_data *ts = input_get_drvdata(dev);
 	int retval;
+
+	if (ts->screen_off)
+		return;
 
 #ifdef CONFIG_SEC_TS_WAKE_GESTURES
 	if (dt2w_switch_changed) {
@@ -1804,16 +1796,15 @@ static int fb_notifier_callback(struct notifier_block *self,
 	struct fb_event *evdata = data;
 	struct sec_ts_data *tc_data = container_of(self, struct sec_ts_data, fb_notif);
 
-	if (evdata && evdata->data && event == FB_EVENT_BLANK) {
+	if (evdata && evdata->data && event == FB_EARLY_EVENT_BLANK) {
 		int *blank = evdata->data;
-		switch (*blank) {
-		case FB_BLANK_UNBLANK:
-				sec_ts_resume(tc_data->input_dev);
-			break;
-		case FB_BLANK_POWERDOWN:
-		        sec_ts_suspend(tc_data->input_dev);
-			break;
-		}
+		/* enter suspend before the panel is powered off, like stock */
+		if (*blank == FB_BLANK_POWERDOWN)
+			sec_ts_suspend(tc_data->input_dev);
+	} else if (evdata && evdata->data && event == FB_EVENT_BLANK) {
+		int *blank = evdata->data;
+		if (*blank == FB_BLANK_UNBLANK)
+			sec_ts_resume(tc_data->input_dev);
 	}
 
 	return 0;
