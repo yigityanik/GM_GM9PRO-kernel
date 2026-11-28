@@ -26,99 +26,8 @@
 int dt2w_switch;
 int dt2w_switch_temp;
 bool dt2w_switch_changed;
-static bool exec_count = true;
-static unsigned long pwrtrigger_time[2] = {0, 0};
-static unsigned long long tap_time_pre = 0;
-static int touch_nr = 0, x_pre = 0, y_pre = 0;
-static bool touch_cnt = true;
 
 static struct input_dev * sec_ts_dev;
-static DEFINE_MUTEX(pwrkeyworklock);
-
-/* PowerKey work func */
-static void wake_presspwr(struct work_struct * wake_presspwr_work) {
-	if (!mutex_trylock(&pwrkeyworklock))
-		return;
-
-	input_event(sec_ts_dev, EV_KEY, KEY_POWER, 1);
-	input_event(sec_ts_dev, EV_SYN, 0, 0);
-	msleep(WG_PWRKEY_DUR);
-	input_event(sec_ts_dev, EV_KEY, KEY_POWER, 0);
-	input_event(sec_ts_dev, EV_SYN, 0, 0);
-	msleep(WG_PWRKEY_DUR);
-	mutex_unlock(&pwrkeyworklock);
-
-	return;
-}
-static DECLARE_WORK(wake_presspwr_work, wake_presspwr);
-
-/* PowerKey trigger */
-static void wake_pwrtrigger(void) {
-	pwrtrigger_time[1] = pwrtrigger_time[0];
-	pwrtrigger_time[0] = ktime_to_ms(ktime_get());
-
-	if (pwrtrigger_time[0] - pwrtrigger_time[1] < TRIGGER_TIMEOUT)
-		return;
-
-	schedule_work(&wake_presspwr_work);
-
-    return;
-}
-
-
-/* Doubletap2wake */
-static void doubletap2wake_reset(void) {
-	exec_count = true;
-	touch_nr = 0;
-	tap_time_pre = 0;
-	x_pre = 0;
-	y_pre = 0;
-}
-
-static unsigned int calc_feather(int coord, int prev_coord) {
-	int calc_coord = 0;
-	calc_coord = coord-prev_coord;
-	if (calc_coord < 0)
-		calc_coord = calc_coord * (-1);
-	return calc_coord;
-}
-
-/* init a new touch */
-static void new_touch(int x, int y) {
-	tap_time_pre = ktime_to_ms(ktime_get());
-	x_pre = x;
-	y_pre = y;
-	touch_nr++;
-}
-
-/* Doubletap2wake main function */
-void sec_ts_detect_doubletap2wake(int x, int y)
-{
-	if (exec_count) {
-		touch_cnt = false;
-		if (touch_nr == 0) {
-			new_touch(x, y);
-		} else if (touch_nr == 1) {
-			if ((calc_feather(x, x_pre) < DT2W_FEATHER) &&
-			    (calc_feather(y, y_pre) < DT2W_FEATHER) &&
-			    ((ktime_to_ms(ktime_get())-tap_time_pre) < DT2W_TIME))
-				touch_nr++;
-			else {
-				doubletap2wake_reset();
-				new_touch(x, y);
-			}
-		} else {
-			doubletap2wake_reset();
-			new_touch(x, y);
-		}
-		if ((touch_nr > 1)) {
-			exec_count = false;
-
-			wake_pwrtrigger();
-			doubletap2wake_reset();
-		}
-	}
-}
 
 /*
  * SYSFS stuff below here
@@ -167,7 +76,7 @@ int sec_ts_wake_gestures_init(struct sec_ts_data *ts)
 	dt2w_switch_changed = false;
 	sec_ts_dev = ts->input_dev;
 
-	input_set_capability(sec_ts_dev, EV_KEY, KEY_POWER);
+	input_set_capability(sec_ts_dev, EV_KEY, KEY_WAKEUP);
 
 	android_touch_kobj = kobject_create_and_add("android_touch", NULL) ;
 	if (android_touch_kobj == NULL) {

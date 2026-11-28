@@ -806,10 +806,6 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 
 					switch (ts->coord[t_id].action) {
 					case SEC_TS_COORDINATE_ACTION_RELEASE:
-#ifdef CONFIG_SEC_TS_WAKE_GESTURES
-						if (ts->screen_off)
-							goto out;
-#endif
 						input_mt_slot(ts->input_dev, t_id);
 						input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, 0);
 
@@ -827,13 +823,6 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 
 						break;
 					case SEC_TS_COORDINATE_ACTION_PRESS:
-#ifdef CONFIG_SEC_TS_WAKE_GESTURES
-						if (ts->screen_off) {
-							if (dt2w_switch)
-								sec_ts_detect_doubletap2wake(ts->coord[t_id].x, ts->coord[t_id].y);
-							goto out;
-						}
-#endif
 						ts->touch_count++;
 						ts->all_finger_count++;
 						input_mt_slot(ts->input_dev, t_id);
@@ -852,10 +841,6 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 						}
 						break;
 					case SEC_TS_COORDINATE_ACTION_MOVE:
-#ifdef CONFIG_SEC_TS_WAKE_GESTURES
-						if (ts->screen_off)
-							goto out;
-#endif
 						if ((ts->coord[t_id].ttype == SEC_TS_TOUCHTYPE_GLOVE) && !ts->touchkey_glove_mode_status) {
 							ts->touchkey_glove_mode_status = true;
 							input_report_switch(ts->input_dev, SW_GLOVE, 1);
@@ -889,13 +874,22 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 				input_err(true, &ts->client->dev, "%s: tid(%d) is out of range\n", __func__, t_id);
 			}
 			break;
+#ifdef CONFIG_SEC_TS_WAKE_GESTURES
+		case SEC_TS_GESTURE_EVENT:
+			if (ts->lowpower_status) {
+				input_info(true, &ts->client->dev, "%s: double tap\n", __func__);
+				input_report_key(ts->input_dev, KEY_WAKEUP, 1);
+				input_sync(ts->input_dev);
+				input_report_key(ts->input_dev, KEY_WAKEUP, 0);
+			}
+			break;
+#endif
 		default:
 			input_err(true, &ts->client->dev, "%s: unknown event %x %x %x %x %x %x\n", __func__,
 					event_buff[0], event_buff[1], event_buff[2],
 					event_buff[3], event_buff[4], event_buff[5]);
 			break;
 		}
-out:
 		curr_pos++;
 		remain_event_count--;
 	} while (remain_event_count >= 0);
@@ -1661,11 +1655,45 @@ out:
 	return ret;
 }
 
+#ifdef CONFIG_SEC_TS_WAKE_GESTURES
+static void sec_ts_set_lowpowermode(struct sec_ts_data *ts, u8 mode)
+{
+	u8 gesture = 0x01;
+	int ret;
+
+	input_info(true, &ts->client->dev, "%s: %s\n", __func__,
+			mode == TO_LOWPOWER_MODE ? "ENTER" : "EXIT");
+
+	if (mode == TO_LOWPOWER_MODE) {
+		ret = ts->sec_ts_i2c_write(ts, SEC_TS_CMD_WAKEUP_GESTURE_MODE, &gesture, 1);
+		if (ret < 0)
+			input_err(true, &ts->client->dev, "%s: failed to set gesture mode\n", __func__);
+	}
+
+	ret = ts->sec_ts_i2c_write(ts, SEC_TS_CMD_SET_POWER_MODE, &mode, 1);
+	if (ret < 0)
+		input_err(true, &ts->client->dev, "%s: failed to set power mode\n", __func__);
+
+	sec_ts_delay(50);
+	sec_ts_locked_release_all_finger(ts);
+
+	if (mode == TO_LOWPOWER_MODE)
+		enable_irq_wake(ts->client->irq);
+	else
+		disable_irq_wake(ts->client->irq);
+
+	ts->lowpower_status = mode;
+}
+#endif
+
 void sec_ts_suspend(struct input_dev *dev)
 {
 #ifdef USE_OPEN_CLOSE
 	struct sec_ts_data *ts = input_get_drvdata(dev);
 	int retval;
+
+	if (ts->screen_off)
+		return;
 
 #ifdef CONFIG_SEC_TS_WAKE_GESTURES
 	if (dt2w_switch_changed) {
@@ -1674,8 +1702,7 @@ void sec_ts_suspend(struct input_dev *dev)
 	}
 
 	if (dt2w_switch) {
-		enable_irq_wake(ts->client->irq);
-		sec_ts_locked_release_all_finger(ts);
+		sec_ts_set_lowpowermode(ts, TO_LOWPOWER_MODE);
 		goto out;
 	}
 #endif
@@ -1704,11 +1731,10 @@ void sec_ts_resume(struct input_dev *dev)
 	int retval;
 
 #ifdef CONFIG_SEC_TS_WAKE_GESTURES
-	if (dt2w_switch) {
-		disable_irq_wake(ts->client->irq);
-		sec_ts_locked_release_all_finger(ts);
+	if (ts->lowpower_status) {
+		sec_ts_set_lowpowermode(ts, TO_TOUCH_MODE);
 		goto out;
-	} 
+	}
 #endif
 	
 	retval = mutex_lock_interruptible(&ts->input_dev->mutex);
@@ -1735,16 +1761,16 @@ static int fb_notifier_callback(struct notifier_block *self,
 	struct fb_event *evdata = data;
 	struct sec_ts_data *tc_data = container_of(self, struct sec_ts_data, fb_notif);
 
-	if (evdata && evdata->data && event == FB_EVENT_BLANK) {
+	if (evdata && evdata->data && event == FB_EARLY_EVENT_BLANK) {
 		int *blank = evdata->data;
-		switch (*blank) {
-		case FB_BLANK_UNBLANK:
-				sec_ts_resume(tc_data->input_dev);
-			break;
-		case FB_BLANK_POWERDOWN:
-		        sec_ts_suspend(tc_data->input_dev);
-			break;
-		}
+
+		if (*blank == FB_BLANK_POWERDOWN)
+			sec_ts_suspend(tc_data->input_dev);
+	} else if (evdata && evdata->data && event == FB_EVENT_BLANK) {
+		int *blank = evdata->data;
+
+		if (*blank == FB_BLANK_UNBLANK)
+			sec_ts_resume(tc_data->input_dev);
 	}
 
 	return 0;

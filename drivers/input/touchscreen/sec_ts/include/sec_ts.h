@@ -80,6 +80,8 @@
 #define SEC_TS_CMD_SENSE_ON			0x10
 #define SEC_TS_CMD_SENSE_OFF			0x11
 
+#define SEC_TS_CMD_WAKEUP_GESTURE_MODE		0x39
+
 #define SEC_TS_READ_FIRMWARE_INTEGRITY		0x21
 #define SEC_TS_READ_DEVICE_ID			0x22
 #define SEC_TS_READ_PANEL_INFO			0x23
@@ -115,6 +117,7 @@
 /* SEC status event id */
 #define SEC_TS_COORDINATE_EVENT		0
 #define SEC_TS_STATUS_EVENT		1
+#define SEC_TS_GESTURE_EVENT		2
 
 #define SEC_TS_EVENT_BUFF_SIZE		8
 
@@ -157,15 +160,6 @@
 #define SEC_TS_I2C_RETRY_CNT		3
 #define SEC_TS_WAIT_RETRY_CNT		100
 
-#ifdef CONFIG_SEC_TS_WAKE_GESTURES
-#define WG_PWRKEY_DUR   60
-
-#define DT2W_FEATHER	150
-#define DT2W_TIME 		300
-
-#define TRIGGER_TIMEOUT	500
-#endif
-
 typedef enum {
 	SEC_TS_STATE_POWER_OFF = 0,
 	SEC_TS_STATE_POWER_ON
@@ -181,6 +175,7 @@ typedef enum {
 
 enum switch_system_mode {
 	TO_TOUCH_MODE			= 0,
+	TO_LOWPOWER_MODE		= 1,
 };
 
 #ifdef CONFIG_SECURE_TOUCH
@@ -295,6 +290,7 @@ struct sec_ts_data {
 	short *pFrame;
 
 	bool screen_off;
+	bool lowpower_status;
 
 	int nv;
 	int cal_count;
@@ -383,7 +379,6 @@ void sec_ts_resume(struct input_dev *dev);
 #ifdef CONFIG_SEC_TS_WAKE_GESTURES
 int sec_ts_wake_gestures_init(struct sec_ts_data *ts);
 int sec_ts_wake_gestures_exit(void);
-void sec_ts_detect_doubletap2wake(int x, int y);
 extern int dt2w_switch;
 extern int dt2w_switch_temp;
 extern bool dt2w_switch_changed;
